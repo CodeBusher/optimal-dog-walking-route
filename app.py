@@ -17,21 +17,7 @@ from src.models import Edge, Node
 # ---------------------------------------------------------------------------
 
 SAMPLE_DATA_PATH = Path("data/sample_data.json")
-
-def _discover_sample_files() -> dict[str, Path]:
-    """Scan data/ and data/sample_data/ for JSON files.
-
-    Returns an ordered dict mapping display name -> Path,
-    with sample_data.json first.
-    """
-    files: dict[str, Path] = {}
-    default = SAMPLE_DATA_PATH
-    if default.exists():
-        files[default.stem] = default
-    for p in sorted(Path("data/sample_data").glob("*.json")):
-        files[p.stem] = p
-    return files
-
+DEFAULT_SAVE_PATH = Path("data/edited_graph.json")
 PATH_COLOR = "#F1C40F"
 
 DEFAULT_NODE_COLOR = "#8E44AD"
@@ -56,6 +42,16 @@ NODE_TYPE_LABELS: dict[str, str] = {
 }
 
 
+def _discover_sample_files() -> dict[str, Path]:
+    """Scan data/ and data/sample_data/ for JSON files."""
+    files: dict[str, Path] = {}
+    if SAMPLE_DATA_PATH.exists():
+        files[SAMPLE_DATA_PATH.stem] = SAMPLE_DATA_PATH
+    for path in sorted(Path("data/sample_data").glob("*.json")):
+        files[path.stem] = path
+    return files
+
+
 def _node_color(node_type: str) -> str:
     return NODE_TYPE_COLORS.get(node_type, DEFAULT_NODE_COLOR)
 
@@ -66,6 +62,7 @@ def _node_label(node_type: str) -> str:
         f"{DEFAULT_NODE_LABEL_PREFIX} {node_type.replace('_', ' ').title()}",
     )
 
+
 # ---------------------------------------------------------------------------
 # Graph helpers
 # ---------------------------------------------------------------------------
@@ -74,18 +71,66 @@ def _node_label(node_type: str) -> str:
 def load_graph_from_dict(data: dict) -> Graph:
     """Build a Graph from parsed JSON data."""
     graph = Graph()
-    for n in data["nodes"]:
-        graph.add_node(Node(**n))
-    for e in data["edges"]:
-        graph.add_edge(Edge(**e))
+    for node_data in data["nodes"]:
+        graph.add_node(Node(**node_data))
+    for edge_data in data["edges"]:
+        graph.add_edge(Edge(**edge_data))
     return graph
+
+
+def _load_graph_into_session(
+    graph: Graph,
+    *,
+    source_label: str,
+    source_path: str | None,
+) -> None:
+    """Replace the current graph in session state."""
+    st.session_state.graph = graph
+    st.session_state.graph_source_label = source_label
+    st.session_state.graph_source_path = source_path
+    st.session_state.graph_dirty = False
+    default_path = source_path or str(DEFAULT_SAVE_PATH)
+    st.session_state.save_target_path = default_path
+    st.session_state.status_message = ("success", f"Loaded {source_label}.")
+
+
+def _parse_optional_float(raw_value: str, label: str) -> float | None:
+    """Convert an optional text field into float or None."""
+    value = raw_value.strip()
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be blank or a valid number.") from exc
+
+
+def _set_status(level: str, message: str) -> None:
+    """Store a transient message for the next render."""
+    st.session_state.status_message = (level, message)
+
+
+def _render_status_message() -> None:
+    """Render and clear any transient status message."""
+    message = st.session_state.get("status_message")
+    if not message:
+        return
+
+    level, text = message
+    if level == "success":
+        st.success(text)
+    elif level == "error":
+        st.error(text)
+    else:
+        st.info(text)
+    st.session_state.status_message = None
 
 
 def _to_nx(graph: Graph) -> nx.DiGraph:
     """Convert internal Graph to a networkx DiGraph for layout."""
     G = nx.DiGraph()
-    for nid in graph.nodes:
-        G.add_node(nid)
+    for node_id in graph.nodes:
+        G.add_node(node_id)
     for edge in graph.edges:
         G.add_edge(edge.from_id, edge.to_id)
     return G
@@ -102,8 +147,8 @@ def _node_positions(
     graph: Graph, G: nx.DiGraph,
 ) -> dict[int, tuple[float, float]]:
     """Use node x,y coordinates when every node has them, else spring layout."""
-    if all(n.x is not None and n.y is not None for n in graph.nodes.values()):
-        return {nid: (node.x, node.y) for nid, node in graph.nodes.items()}
+    if all(node.x is not None and node.y is not None for node in graph.nodes.values()):
+        return {node_id: (node.x, node.y) for node_id, node in graph.nodes.items()}
     return nx.spring_layout(G, seed=42, k=2.5)
 
 
@@ -112,11 +157,42 @@ def _collect_path_edges(graph: Graph, path: list[int]) -> list[Edge]:
     edges: list[Edge] = []
     for i in range(len(path) - 1):
         edge = next(
-            e for e in graph.edges
-            if e.from_id == path[i] and e.to_id == path[i + 1]
+            item for item in graph.edges
+            if item.from_id == path[i] and item.to_id == path[i + 1]
         )
         edges.append(edge)
     return edges
+
+
+def _node_rows(graph: Graph) -> list[dict[str, int | float | str | None]]:
+    """Tabular representation of nodes."""
+    return [
+        {
+            "ID": node_id,
+            "Name": node.name,
+            "Type": node.node_type,
+            "Reward": node.reward,
+            "x": node.x,
+            "y": node.y,
+        }
+        for node_id, node in sorted(graph.nodes.items())
+    ]
+
+
+def _edge_rows(graph: Graph) -> list[dict[str, int | float | str | None]]:
+    """Tabular representation of edges."""
+    return [
+        {
+            "From ID": edge.from_id,
+            "From": graph.nodes[edge.from_id].name,
+            "To ID": edge.to_id,
+            "To": graph.nodes[edge.to_id].name,
+            "Time Cost": edge.time_cost,
+            "Edge Reward": edge.edge_reward,
+            "Final Weight": edge.final_weight,
+        }
+        for edge in sorted(graph.edges, key=lambda item: (item.from_id, item.to_id))
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +210,7 @@ def create_graph_figure(
 
     path_edges = _path_edge_set(path)
     path_nodes = set(path) if path else set()
-    other_edges = [e for e in G.edges() if e not in path_edges]
+    other_edges = [edge for edge in G.edges() if edge not in path_edges]
 
     fig, ax = plt.subplots(figsize=(10, 6))
     fig.patch.set_alpha(0)
@@ -158,14 +234,13 @@ def create_graph_figure(
             node_size=node_size,
         )
 
-    # Nodes
     node_list = list(G.nodes())
-    colors = [_node_color(graph.nodes[n].node_type) for n in node_list]
+    colors = [_node_color(graph.nodes[node_id].node_type) for node_id in node_list]
     border_colors = [
-        PATH_COLOR if n in path_nodes else "#2C3E50"
-        for n in node_list
+        PATH_COLOR if node_id in path_nodes else "#2C3E50"
+        for node_id in node_list
     ]
-    linewidths = [3.0 if n in path_nodes else 1.5 for n in node_list]
+    linewidths = [3.0 if node_id in path_nodes else 1.5 for node_id in node_list]
 
     nx.draw_networkx_nodes(
         G, pos, nodelist=node_list, ax=ax,
@@ -173,11 +248,10 @@ def create_graph_figure(
         edgecolors=border_colors, linewidths=linewidths,
     )
 
-    # Node labels
-    y_vals = [v[1] for v in pos.values()]
-    label_offset = (max(y_vals) - min(y_vals)) * 0.08 if len(y_vals) > 1 else 0.12
-    label_pos = {k: (v[0], v[1] + label_offset) for k, v in pos.items()}
-    labels = {nid: node.name for nid, node in graph.nodes.items()}
+    y_values = [value[1] for value in pos.values()]
+    label_offset = (max(y_values) - min(y_values)) * 0.08 if len(y_values) > 1 else 0.12
+    label_pos = {key: (value[0], value[1] + label_offset) for key, value in pos.items()}
+    labels = {node_id: node.name for node_id, node in graph.nodes.items()}
     nx.draw_networkx_labels(
         G, label_pos, labels=labels, ax=ax,
         font_size=9, font_weight="bold", font_color="white",
@@ -187,10 +261,9 @@ def create_graph_figure(
         ),
     )
 
-    # Edge weight labels
     edge_labels = {
-        (e.from_id, e.to_id): f"{e.final_weight:+.1f}"
-        for e in graph.edges
+        (edge.from_id, edge.to_id): f"{edge.final_weight:+.1f}"
+        for edge in graph.edges
     }
     nx.draw_networkx_edge_labels(
         G, pos, edge_labels=edge_labels, ax=ax,
@@ -211,26 +284,279 @@ def create_graph_figure(
 # ---------------------------------------------------------------------------
 
 
-def _render_step_breakdown(
-    graph: Graph, edges_list: list[Edge],
-) -> None:
+def _render_step_breakdown(graph: Graph, edges_list: list[Edge]) -> None:
     """Render the step-by-step expanders for a route."""
-    for i, edge in enumerate(edges_list):
+    for index, edge in enumerate(edges_list):
         from_node = graph.nodes[edge.from_id]
         to_node = graph.nodes[edge.to_id]
         with st.expander(
-            f"Step {i + 1}: {from_node.name} → {to_node.name}  "
+            f"Step {index + 1}: {from_node.name} → {to_node.name}  "
             f"(weight {edge.final_weight:+.1f})",
             expanded=True,
         ):
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Travel Time", f"{edge.time_cost:.1f} min")
-            c2.metric("Edge Reward", f"{edge.edge_reward:+.1f}")
-            c3.metric("Dest. Reward", f"{to_node.reward:+.1f}")
+            col1, col2, col3 = st.columns(3)
+            col1.metric("Travel Time", f"{edge.time_cost:.1f} min")
+            col2.metric("Edge Reward", f"{edge.edge_reward:+.1f}")
+            col3.metric("Dest. Reward", f"{to_node.reward:+.1f}")
             st.caption(
                 f"Weight = {edge.time_cost:.1f} − {edge.edge_reward:.1f} "
                 f"− ({to_node.reward:+.1f}) = {edge.final_weight:+.1f}"
             )
+
+
+def _render_graph_tables(graph: Graph) -> None:
+    """Render node and edge data tables."""
+    with st.expander("All Nodes", expanded=True):
+        st.dataframe(_node_rows(graph), width="stretch", hide_index=True)
+
+    with st.expander("All Edges", expanded=True):
+        st.dataframe(_edge_rows(graph), width="stretch", hide_index=True)
+
+
+def _render_edit_page(graph: Graph) -> None:
+    """Render the graph editing page."""
+    st.title("✏️ Edit Graph Data")
+    st.caption(
+        "Update nodes and edges from the UI. Graph recalculation and JSON "
+        "persistence are handled by the backend graph model."
+    )
+
+    meta_col1, meta_col2, meta_col3 = st.columns(3)
+    meta_col1.metric("Nodes", str(graph.get_node_count()))
+    meta_col2.metric("Edges", str(graph.get_edge_count()))
+    meta_col3.metric(
+        "Status",
+        "Unsaved Changes" if st.session_state.graph_dirty else "Saved / Loaded",
+    )
+
+    edit_col1, edit_col2 = st.columns(2)
+    node_ids = sorted(graph.nodes.keys())
+
+    with edit_col1:
+        st.subheader("Update Node")
+        selected_node_id = st.selectbox(
+            "Node to edit",
+            node_ids,
+            format_func=lambda node_id: (
+                f"{node_id}: {graph.nodes[node_id].name} "
+                f"({graph.nodes[node_id].node_type})"
+            ),
+            key="edit_node_id",
+        )
+        node = graph.nodes[selected_node_id]
+        node_type_options = list(NODE_TYPE_LABELS.keys())
+        if node.node_type not in node_type_options:
+            node_type_options.append(node.node_type)
+
+        with st.form("update_node_form"):
+            new_node_id = st.number_input(
+                "Node ID",
+                min_value=0,
+                value=int(node.node_id),
+                step=1,
+            )
+            name = st.text_input("Name", value=node.name)
+            node_type = st.selectbox(
+                "Type",
+                options=node_type_options,
+                index=node_type_options.index(node.node_type),
+                format_func=lambda value: _node_label(value),
+            )
+            reward = st.number_input("Reward", value=float(node.reward), step=1.0)
+            x_value = st.text_input("x coordinate", value="" if node.x is None else str(node.x))
+            y_value = st.text_input("y coordinate", value="" if node.y is None else str(node.y))
+            node_submitted = st.form_submit_button(
+                "Update node",
+                use_container_width=True,
+            )
+
+        if node_submitted:
+            try:
+                graph.update_node(
+                    selected_node_id,
+                    new_node_id=None if int(new_node_id) == selected_node_id else int(new_node_id),
+                    name=name.strip(),
+                    node_type=node_type,
+                    reward=float(reward),
+                    x=_parse_optional_float(x_value, "x coordinate"),
+                    y=_parse_optional_float(y_value, "y coordinate"),
+                )
+                st.session_state.graph_dirty = True
+                _set_status("success", f"Updated node {selected_node_id}.")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+    with edit_col2:
+        st.subheader("Update Edge")
+        edge_options = [(edge.from_id, edge.to_id) for edge in graph.edges]
+        selected_edge = st.selectbox(
+            "Edge to edit",
+            edge_options,
+            format_func=lambda pair: (
+                f"{pair[0]} ({graph.nodes[pair[0]].name}) → "
+                f"{pair[1]} ({graph.nodes[pair[1]].name})"
+            ),
+            key="edit_edge_pair",
+        )
+        edge = next(
+            item for item in graph.edges
+            if item.from_id == selected_edge[0] and item.to_id == selected_edge[1]
+        )
+
+        with st.form("update_edge_form"):
+            new_from_id = st.selectbox(
+                "From node",
+                node_ids,
+                index=node_ids.index(edge.from_id),
+                format_func=lambda node_id: f"{node_id}: {graph.nodes[node_id].name}",
+            )
+            new_to_id = st.selectbox(
+                "To node",
+                node_ids,
+                index=node_ids.index(edge.to_id),
+                format_func=lambda node_id: f"{node_id}: {graph.nodes[node_id].name}",
+            )
+            time_cost = st.number_input("Time Cost", value=float(edge.time_cost), step=0.5)
+            edge_reward = st.number_input("Edge Reward", value=float(edge.edge_reward), step=0.5)
+            edge_submitted = st.form_submit_button(
+                "Update edge",
+                use_container_width=True,
+            )
+
+        if edge_submitted:
+            try:
+                graph.update_edge(
+                    selected_edge[0],
+                    selected_edge[1],
+                    new_from_id=int(new_from_id),
+                    new_to_id=int(new_to_id),
+                    time_cost=float(time_cost),
+                    edge_reward=float(edge_reward),
+                )
+                st.session_state.graph_dirty = True
+                _set_status(
+                    "success",
+                    f"Updated edge {selected_edge[0]} → {selected_edge[1]}.",
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+    st.markdown("---")
+    st.subheader("Save Graph")
+    save_path = st.text_input(
+        "Output path",
+        key="save_target_path",
+        help="Local path where the edited graph JSON should be written.",
+    )
+    if st.button("Save graph to JSON", use_container_width=True):
+        if not save_path.strip():
+            st.error("Provide an output path before saving.")
+        else:
+            saved_path = graph.save_to_json(save_path.strip())
+            st.session_state.graph_dirty = False
+            st.session_state.graph_source_path = str(saved_path)
+            st.session_state.graph_source_label = saved_path.name
+            _set_status("success", f"Saved graph to {saved_path}.")
+            st.rerun()
+
+    st.markdown("---")
+    st.subheader("Graph Preview")
+    preview_figure = create_graph_figure(graph)
+    st.pyplot(preview_figure, width="stretch")
+    plt.close(preview_figure)
+
+    st.markdown("---")
+    _render_graph_tables(graph)
+
+
+def _render_route_page(graph: Graph, source_id: int | None, dest_id: int | None) -> None:
+    """Render the route planning page."""
+    st.title("🐕 Optimal Dog Walking Route")
+    st.caption(
+        "Find the most rewarding path for your dog walk — balancing travel time "
+        "with parks, trails, and rest stops while avoiding trigger zones."
+    )
+
+    if source_id is None or dest_id is None:
+        st.info("Choose a start location and destination from the sidebar.")
+        return
+
+    if source_id == dest_id:
+        st.warning("Source and destination must differ. Choose different locations.")
+        return
+
+    result = bellman_ford(graph, source_id)
+
+    if result.has_negative_cycle:
+        st.error("Negative cycle detected — shortest paths are undefined.")
+        figure = create_graph_figure(graph)
+        st.pyplot(figure, width="stretch")
+        plt.close(figure)
+        return
+
+    path = reconstruct_path(result, source_id, dest_id)
+
+    st.subheader("Route Map")
+    figure = create_graph_figure(graph, path or None)
+    st.pyplot(figure, width="stretch")
+    plt.close(figure)
+
+    st.markdown("---")
+
+    st.subheader("All Destinations from " + graph.nodes[source_id].name)
+    destination_rows = []
+    for node_id, node in graph.nodes.items():
+        if node_id == source_id:
+            continue
+        distance = result.dist.get(node_id, math.inf)
+        reachable = not math.isinf(distance)
+        destination_rows.append(
+            {
+                "Destination": node.name,
+                "Type": node.node_type,
+                "Optimal Cost": f"{distance:+.1f}" if reachable else "—",
+                "Reachable": "✓" if reachable else "✗",
+            }
+        )
+
+    destination_rows.sort(
+        key=lambda row: (
+            float(row["Optimal Cost"]) if row["Reachable"] == "✓" else float("inf")
+        )
+    )
+    st.dataframe(destination_rows, width="stretch", hide_index=True)
+
+    st.markdown("---")
+
+    if not path:
+        st.warning(
+            f"No reachable path from **{graph.nodes[source_id].name}** "
+            f"to **{graph.nodes[dest_id].name}**."
+        )
+    else:
+        st.subheader("Route Details")
+        output_edges = _collect_path_edges(graph, path)
+        output_cost = result.dist[dest_id]
+        output_time = sum(edge.time_cost for edge in output_edges)
+        output_rewards = output_time - output_cost
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Total Cost", f"{output_cost:+.1f}")
+        col2.metric("Walking Time", f"{output_time:.0f} min")
+        col3.metric("Rewards Earned", f"{output_rewards:+.1f}")
+        col4.metric("Stops", str(len(path)))
+
+        st.markdown(
+            "**Optimal Path:** "
+            + " → ".join(f"**{graph.nodes[node_id].name}**" for node_id in path)
+        )
+        st.markdown("**Step-by-Step Breakdown:**")
+        _render_step_breakdown(graph, output_edges)
+
+    st.markdown("---")
+    _render_graph_tables(graph)
 
 
 # ---------------------------------------------------------------------------
@@ -245,16 +571,37 @@ st.set_page_config(
 
 if "graph" not in st.session_state:
     st.session_state.graph = None
+if "graph_source_label" not in st.session_state:
+    st.session_state.graph_source_label = None
+if "graph_source_path" not in st.session_state:
+    st.session_state.graph_source_path = None
+if "graph_dirty" not in st.session_state:
+    st.session_state.graph_dirty = False
+if "save_target_path" not in st.session_state:
+    st.session_state.save_target_path = str(DEFAULT_SAVE_PATH)
+if "status_message" not in st.session_state:
+    st.session_state.status_message = None
+
 
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
 
+source_id: int | None = None
+dest_id: int | None = None
+sample_files = _discover_sample_files()
+
 with st.sidebar:
     st.title("🐕 Route Planner")
     st.markdown("---")
 
-    # ---- data source ----
+    mode = st.radio(
+        "Mode",
+        ["Route Planner", "Edit Data"],
+        help="Switch between route analysis and graph editing.",
+    )
+
+    st.markdown("---")
     st.subheader("Graph Data")
     data_source = st.radio(
         "Data source",
@@ -263,76 +610,91 @@ with st.sidebar:
     )
 
     if data_source == "Sample data":
-        sample_files = _discover_sample_files()
         if not sample_files:
             st.error("No sample data files found in data/.")
         else:
-            names = list(sample_files.keys())
-            selected = st.selectbox(
+            sample_names = list(sample_files.keys())
+            selected_sample = st.selectbox(
                 "Choose dataset",
-                names,
-                index=0,
+                sample_names,
+                key="selected_sample_name",
             )
-            chosen_path = sample_files[selected]
-            g = Graph()
-            g.load_from_json(str(chosen_path))
-            st.session_state.graph = g
+            if st.button("Load selected dataset", use_container_width=True):
+                selected_path = sample_files[selected_sample]
+                graph = Graph()
+                graph.load_from_json(str(selected_path))
+                _load_graph_into_session(
+                    graph,
+                    source_label=selected_path.name,
+                    source_path=str(selected_path),
+                )
+                st.rerun()
     else:
-        uploaded = st.file_uploader("Upload a JSON file", type=["json"])
-        if uploaded is not None:
-            try:
-                data = json.load(uploaded)
-                st.session_state.graph = load_graph_from_dict(data)
-            except (json.JSONDecodeError, KeyError, TypeError) as exc:
-                st.error(f"Invalid JSON: {exc}")
-                st.session_state.graph = None
-        else:
-            st.session_state.graph = None
+        uploaded_file = st.file_uploader("Upload a JSON file", type=["json"])
+        if st.button("Load uploaded JSON", use_container_width=True):
+            if uploaded_file is None:
+                st.error("Choose a JSON file before loading.")
+            else:
+                try:
+                    uploaded_data = json.load(uploaded_file)
+                    graph = load_graph_from_dict(uploaded_data)
+                    _load_graph_into_session(
+                        graph,
+                        source_label=uploaded_file.name,
+                        source_path=None,
+                    )
+                    st.rerun()
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                    st.error(f"Invalid JSON: {exc}")
 
-    if st.session_state.graph:
-        g = st.session_state.graph
-        st.success(f"Loaded {g.get_node_count()} nodes, {g.get_edge_count()} edges")
+    if st.session_state.graph is not None:
+        loaded_graph = st.session_state.graph
+        dirty_suffix = " • unsaved edits" if st.session_state.graph_dirty else ""
+        st.success(
+            f"Loaded {loaded_graph.get_node_count()} nodes, "
+            f"{loaded_graph.get_edge_count()} edges{dirty_suffix}"
+        )
+        if st.session_state.graph_source_label:
+            st.caption(f"Source: {st.session_state.graph_source_label}")
 
-    st.markdown("---")
-
-    # ---- route selection ----
-    source_id: int | None = None
-    dest_id: int | None = None
-
-    if st.session_state.graph:
-        g = st.session_state.graph
+    if mode == "Route Planner" and st.session_state.graph is not None:
+        st.markdown("---")
         st.subheader("Route Selection")
-
-        node_ids = list(g.nodes.keys())
-        fmt = {
-            nid: f"{g.nodes[nid].name} ({g.nodes[nid].node_type})"
-            for nid in node_ids
-        }
-
+        route_graph = st.session_state.graph
+        route_node_ids = sorted(route_graph.nodes.keys())
         source_id = st.selectbox(
-            "Start location", node_ids, format_func=lambda x: fmt[x],
+            "Start location",
+            route_node_ids,
+            format_func=lambda node_id: (
+                f"{route_graph.nodes[node_id].name} "
+                f"({route_graph.nodes[node_id].node_type})"
+            ),
+            key="route_source_id",
         )
+        default_dest_index = len(route_node_ids) - 1 if route_node_ids else 0
         dest_id = st.selectbox(
-            "Destination", node_ids,
-            format_func=lambda x: fmt[x],
-            index=len(node_ids) - 1,
+            "Destination",
+            route_node_ids,
+            format_func=lambda node_id: (
+                f"{route_graph.nodes[node_id].name} "
+                f"({route_graph.nodes[node_id].node_type})"
+            ),
+            index=default_dest_index,
+            key="route_dest_id",
         )
 
     st.markdown("---")
-
-    # ---- legend ----
     st.subheader("Legend")
     seen_types: set[str] = set()
-    if st.session_state.graph:
-        seen_types = {n.node_type for n in st.session_state.graph.nodes.values()}
+    if st.session_state.graph is not None:
+        seen_types = {node.node_type for node in st.session_state.graph.nodes.values()}
     all_types = list(NODE_TYPE_LABELS.keys()) + sorted(seen_types - NODE_TYPE_LABELS.keys())
-    for ntype in all_types:
-        if ntype not in seen_types and st.session_state.graph:
+    for node_type in all_types:
+        if node_type not in seen_types and st.session_state.graph is not None:
             continue
-        color = _node_color(ntype)
-        label = _node_label(ntype)
         st.markdown(
-            f'<span style="color:{color}; font-size:16px;">●</span> {label}',
+            f'<span style="color:{_node_color(node_type)}; font-size:16px;">●</span> '
+            f'{_node_label(node_type)}',
             unsafe_allow_html=True,
         )
     st.markdown("---")
@@ -342,128 +704,25 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
+
 # ---------------------------------------------------------------------------
 # Main content
 # ---------------------------------------------------------------------------
 
-st.title("🐕 Optimal Dog Walking Route")
-st.caption(
-    "Find the most rewarding path for your dog walk — balancing travel time "
-    "with parks, trails, and rest stops while avoiding trigger zones."
-)
+_render_status_message()
 
 if st.session_state.graph is None:
+    st.title("🐕 Optimal Dog Walking Route")
+    st.caption(
+        "Load a graph dataset from the sidebar, then switch between route "
+        "analysis and data editing."
+    )
     st.info("👈 Load graph data from the sidebar to get started.")
     st.stop()
 
-graph = st.session_state.graph
+current_graph = st.session_state.graph
 
-if source_id is None or dest_id is None:
-    st.stop()
-
-if source_id == dest_id:
-    st.warning("Source and destination must differ. Choose different locations.")
-    st.stop()
-
-# ---- algorithm ----
-result = bellman_ford(graph, source_id)
-
-if result.has_negative_cycle:
-    st.error("Negative cycle detected — shortest paths are undefined.")
-    fig = create_graph_figure(graph)
-    st.pyplot(fig, width="stretch")
-    plt.close(fig)
-    st.stop()
-
-path = reconstruct_path(result, source_id, dest_id)
-
-# ---- graph visualisation ----
-st.subheader("Route Map")
-fig = create_graph_figure(graph, path or None)
-st.pyplot(fig, width="stretch")
-plt.close(fig)
-
-st.markdown("---")
-
-# ---- all-destinations overview ----
-st.subheader("All Destinations from " + graph.nodes[source_id].name)
-dest_rows = []
-for nid, node in graph.nodes.items():
-    if nid == source_id:
-        continue
-    d = result.dist.get(nid, math.inf)
-    reachable = not math.isinf(d)
-    dest_rows.append({
-        "Destination": node.name,
-        "Type": node.node_type,
-        "Optimal Cost": f"{d:+.1f}" if reachable else "—",
-        "Reachable": "✓" if reachable else "✗",
-    })
-dest_rows.sort(key=lambda r: float(r["Optimal Cost"]) if r["Reachable"] == "✓" else float("inf"))
-st.dataframe(dest_rows, width="stretch", hide_index=True)
-
-st.markdown("---")
-
-# ---- route details ----
-if not path:
-    st.warning(
-        f"No reachable path from **{graph.nodes[source_id].name}** "
-        f"to **{graph.nodes[dest_id].name}**."
-    )
+if mode == "Edit Data":
+    _render_edit_page(current_graph)
 else:
-    st.subheader("Route Details")
-
-    out_edges = _collect_path_edges(graph, path)
-    out_cost = result.dist[dest_id]
-    out_time = sum(e.time_cost for e in out_edges)
-    out_rewards = out_time - out_cost
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total Cost", f"{out_cost:+.1f}")
-    m2.metric("Walking Time", f"{out_time:.0f} min")
-    m3.metric("Rewards Earned", f"{out_rewards:+.1f}")
-    m4.metric("Stops", str(len(path)))
-
-    st.markdown(
-        "**Optimal Path:** "
-        + " → ".join(f"**{graph.nodes[nid].name}**" for nid in path)
-    )
-
-    st.markdown("**Step-by-Step Breakdown:**")
-    _render_step_breakdown(graph, out_edges)
-
-# ---- data tables ----
-st.markdown("---")
-
-with st.expander("All Nodes"):
-    st.dataframe(
-        [
-            {
-                "ID": nid,
-                "Name": n.name,
-                "Type": n.node_type,
-                "Reward": n.reward,
-                "x": n.x,
-                "y": n.y,
-            }
-            for nid, n in graph.nodes.items()
-        ],
-        width="stretch",
-        hide_index=True,
-    )
-
-with st.expander("All Edges"):
-    st.dataframe(
-        [
-            {
-                "From": graph.nodes[e.from_id].name,
-                "To": graph.nodes[e.to_id].name,
-                "Time Cost": e.time_cost,
-                "Edge Reward": e.edge_reward,
-                "Final Weight": e.final_weight,
-            }
-            for e in graph.edges
-        ],
-        width="stretch",
-        hide_index=True,
-    )
+    _render_route_page(current_graph, source_id, dest_id)
