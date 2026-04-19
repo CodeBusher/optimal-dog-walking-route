@@ -51,6 +51,28 @@
     {"from_id": 15, "to_id": 13, "time_cost": 3.0, "edge_reward":  0.0},
     {"from_id": 16, "to_id":  9, "time_cost": 2.0, "edge_reward":  2.0},
     {"from_id": 17, "to_id":  6, "time_cost": 3.0, "edge_reward":  0.0},
-    {"from_id": 18, "to_id": 19, "time_cost": 2.0, "edge_reward":  3.0}
+    {"from_id": 18, "to_id": 19, "time_cost": 2.0, "edge_reward":  3.0},
+
+    {"from_id":  1, "to_id":  0, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id":  2, "to_id":  0, "time_cost": 2.0, "edge_reward":  1.0},
+    {"from_id":  5, "to_id":  1, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id": 17, "to_id":  1, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id":  3, "to_id":  2, "time_cost": 2.0, "edge_reward":  2.0},
+    {"from_id": 14, "to_id":  2, "time_cost": 2.0, "edge_reward":  2.0},
+    {"from_id": 17, "to_id":  2, "time_cost": 2.0, "edge_reward":  1.0},
+    {"from_id":  6, "to_id":  5, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id":  6, "to_id": 17, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id":  7, "to_id":  6, "time_cost": 2.0, "edge_reward":  2.0},
+    {"from_id":  9, "to_id":  7, "time_cost": 2.0, "edge_reward":  2.0},
+    {"from_id": 10, "to_id":  5, "time_cost": 2.0, "edge_reward":  0.0},
+    {"from_id": 11, "to_id":  6, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id": 13, "to_id": 11, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id": 15, "to_id": 11, "time_cost": 2.0, "edge_reward":  0.0},
+    {"from_id": 12, "to_id":  8, "time_cost": 3.0, "edge_reward":  3.0},
+    {"from_id": 18, "to_id": 12, "time_cost": 2.0, "edge_reward":  3.0},
+    {"from_id": 19, "to_id": 13, "time_cost": 2.0, "edge_reward":  1.0},
+    {"from_id": 19, "to_id": 15, "time_cost": 3.0, "edge_reward":  0.0},
+    {"from_id":  4, "to_id":  3, "time_cost": 3.0, "edge_reward":  3.0},
+    {"from_id": 16, "to_id": 17, "time_cost": 3.0, "edge_reward":  1.0}
   ]
 }
