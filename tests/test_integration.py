@@ -51,7 +51,7 @@ class TestSampleData:
         assert g.get_node_count() == 5
 
     def test_edge_count(self, g):
-        assert g.get_edge_count() == 6
+        assert g.get_edge_count() == 10  # 6 original + 4 return edges added in Phase 2
 
     def test_node_types_present(self, g):
         types = {n.node_type for n in g.nodes.values()}
