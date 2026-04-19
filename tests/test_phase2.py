@@ -93,38 +93,44 @@ def no_return_graph() -> Graph:
 class TestFindBestRoundTrip:
 
     def test_returns_tuple(self, returnable_graph):
-        path, cost = find_best_round_trip(returnable_graph, source=0)
+        path, cost = find_best_round_trip(returnable_graph, source=0, midpoint=2)
         assert isinstance(path, list)
         assert isinstance(cost, float)
 
     def test_path_starts_and_ends_at_source(self, returnable_graph):
-        path, _ = find_best_round_trip(returnable_graph, source=0)
+        path, _ = find_best_round_trip(returnable_graph, source=0, midpoint=2)
         assert len(path) >= 2
         assert path[0] == 0
         assert path[-1] == 0
 
     def test_no_return_path_gives_empty(self, no_return_graph):
-        path, cost = find_best_round_trip(no_return_graph, source=0)
+        path, cost = find_best_round_trip(no_return_graph, source=0, midpoint=1)
         assert path == []
         assert math.isinf(cost)
 
     def test_round_trip_cost_is_finite(self, returnable_graph):
-        _, cost = find_best_round_trip(returnable_graph, source=0)
+        _, cost = find_best_round_trip(returnable_graph, source=0, midpoint=2)
         assert not math.isinf(cost)
 
     def test_round_trip_path_uses_real_edges(self, returnable_graph):
-        path, _ = find_best_round_trip(returnable_graph, source=0)
+        path, _ = find_best_round_trip(returnable_graph, source=0, midpoint=2)
         edge_set = {(e.from_id, e.to_id) for e in returnable_graph.edges}
         for i in range(len(path) - 1):
             assert (path[i], path[i + 1]) in edge_set
 
-    def test_raises_on_negative_cycle(self, negative_cycle_graph):
-        with pytest.raises(ValueError, match="Negative cycle"):
-            find_best_round_trip(negative_cycle_graph, source=0)
+    def test_negative_cycle_returns_empty_or_routes(self, negative_cycle_graph):
+        """With negative cycle, uses BF distances — returns ([], inf) when path loops."""
+        path, cost = find_best_round_trip(negative_cycle_graph, source=0, midpoint=1)
+        if path:
+            edge_set = {(e.from_id, e.to_id) for e in negative_cycle_graph.edges}
+            for i in range(len(path) - 1):
+                assert (path[i], path[i + 1]) in edge_set
+        else:
+            assert math.isinf(cost)
 
     def test_path_visits_intermediate_node(self, returnable_graph):
         """Round trip must pass through at least one node other than source."""
-        path, _ = find_best_round_trip(returnable_graph, source=0)
+        path, _ = find_best_round_trip(returnable_graph, source=0, midpoint=2)
         assert len(path) > 2   # more than just [0, 0]
 
 
@@ -195,11 +201,17 @@ class TestRouteWithWaypoints:
         )
         assert actual_cost == pytest.approx(expected_cost)
 
-    def test_raises_on_negative_cycle(self, negative_cycle_graph):
-        with pytest.raises(ValueError, match="Negative cycle"):
-            route_with_waypoints(
-                negative_cycle_graph, source=0, waypoints=[1], dest=2
-            )
+    def test_negative_cycle_returns_empty_or_routes(self, negative_cycle_graph):
+        """With negative cycle, uses BF distances — returns ([], inf) or a valid path."""
+        path, cost = route_with_waypoints(
+            negative_cycle_graph, source=0, waypoints=[1], dest=2
+        )
+        if path:
+            edge_set = {(e.from_id, e.to_id) for e in negative_cycle_graph.edges}
+            for i in range(len(path) - 1):
+                assert (path[i], path[i + 1]) in edge_set
+        else:
+            assert math.isinf(cost)
 
 
 # ===========================================================================

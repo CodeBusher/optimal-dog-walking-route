@@ -158,10 +158,11 @@ class TestReconstructPath:
         path = reconstruct_path(result, source=0, dest=2)
         assert path == []
 
-    def test_raises_on_negative_cycle(self, negative_cycle_graph):
+    def test_negative_cycle_returns_empty_path(self, negative_cycle_graph):
+        """With a negative cycle the predecessor chain loops — returns []."""
         result = bellman_ford(negative_cycle_graph, source=0)
-        with pytest.raises(ValueError, match="Negative cycle"):
-            reconstruct_path(result, source=0, dest=1)
+        path = reconstruct_path(result, source=0, dest=1)
+        assert path == []
 
     def test_path_avoids_trigger_zone(self, sample_graph):
         """

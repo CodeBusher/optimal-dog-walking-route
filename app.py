@@ -8,9 +8,10 @@ import matplotlib.pyplot as plt
 import networkx as nx
 import streamlit as st
 
-from src.bellman_ford import bellman_ford, reconstruct_path
+from src.bellman_ford import bellman_ford, find_best_round_trip, reconstruct_path
 from src.graph import Graph
 from src.models import Edge, Node
+from src.osm_loader import geocode_address, load_graph_from_osm
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -471,7 +472,13 @@ def _render_edit_page(graph: Graph) -> None:
     _render_graph_tables(graph)
 
 
-def _render_route_page(graph: Graph, source_id: int | None, dest_id: int | None) -> None:
+def _render_route_page(
+    graph: Graph,
+    source_id: int | None,
+    dest_id: int | None,
+    round_trip: bool = False,
+    midpoint_id: int | None = None,
+) -> None:
     """Render the route planning page."""
     st.title("🐕 Optimal Dog Walking Route")
     st.caption(
@@ -479,24 +486,37 @@ def _render_route_page(graph: Graph, source_id: int | None, dest_id: int | None)
         "with parks, trails, and rest stops while avoiding trigger zones."
     )
 
-    if source_id is None or dest_id is None:
-        st.info("Choose a start location and destination from the sidebar.")
+    if source_id is None:
+        st.info("Choose a start location from the sidebar.")
+        return
+    if round_trip and midpoint_id is None:
+        st.info("Choose a midpoint from the sidebar.")
+        return
+    if not round_trip and dest_id is None:
+        st.info("Choose a destination from the sidebar.")
         return
 
-    if source_id == dest_id:
-        st.warning("Source and destination must differ. Choose different locations.")
+    # Compute path
+    path: list[int] = []
+    total_cost: float = math.inf
+    result = None
+
+    try:
+        if round_trip:
+            path, total_cost = find_best_round_trip(graph, source_id, midpoint_id)
+        else:
+            result = bellman_ford(graph, source_id)
+            if result.has_negative_cycle:
+                st.error("Negative cycle detected — shortest paths are undefined.")
+                figure = create_graph_figure(graph)
+                st.pyplot(figure, width="stretch")
+                plt.close(figure)
+                return
+            path = reconstruct_path(result, source_id, dest_id)
+            total_cost = result.dist.get(dest_id, math.inf)
+    except ValueError as exc:
+        st.error(str(exc))
         return
-
-    result = bellman_ford(graph, source_id)
-
-    if result.has_negative_cycle:
-        st.error("Negative cycle detected — shortest paths are undefined.")
-        figure = create_graph_figure(graph)
-        st.pyplot(figure, width="stretch")
-        plt.close(figure)
-        return
-
-    path = reconstruct_path(result, source_id, dest_id)
 
     st.subheader("Route Map")
     figure = create_graph_figure(graph, path or None)
@@ -505,48 +525,57 @@ def _render_route_page(graph: Graph, source_id: int | None, dest_id: int | None)
 
     st.markdown("---")
 
-    st.subheader("All Destinations from " + graph.nodes[source_id].name)
-    destination_rows = []
-    for node_id, node in graph.nodes.items():
-        if node_id == source_id:
-            continue
-        distance = result.dist.get(node_id, math.inf)
-        reachable = not math.isinf(distance)
-        destination_rows.append(
-            {
-                "Destination": node.name,
-                "Type": node.node_type,
-                "Optimal Cost": f"{distance:+.1f}" if reachable else "—",
-                "Reachable": "✓" if reachable else "✗",
-            }
+    # All-destinations table — only for point-to-point
+    if result is not None:
+        st.subheader("All Destinations from " + graph.nodes[source_id].name)
+        destination_rows = []
+        for node_id, node in graph.nodes.items():
+            if node_id == source_id:
+                continue
+            distance = result.dist.get(node_id, math.inf)
+            reachable = not math.isinf(distance)
+            destination_rows.append(
+                {
+                    "Destination": node.name,
+                    "Type": node.node_type,
+                    "Optimal Cost": f"{distance:+.1f}" if reachable else "—",
+                    "Reachable": "✓" if reachable else "✗",
+                }
+            )
+        destination_rows.sort(
+            key=lambda row: (
+                float(row["Optimal Cost"]) if row["Reachable"] == "✓" else float("inf")
+            )
         )
+        st.dataframe(destination_rows, width="stretch", hide_index=True)
+        st.markdown("---")
 
-    destination_rows.sort(
-        key=lambda row: (
-            float(row["Optimal Cost"]) if row["Reachable"] == "✓" else float("inf")
-        )
-    )
-    st.dataframe(destination_rows, width="stretch", hide_index=True)
-
-    st.markdown("---")
-
-    if not path:
-        st.warning(
-            f"No reachable path from **{graph.nodes[source_id].name}** "
-            f"to **{graph.nodes[dest_id].name}**."
-        )
+    if not path or math.isinf(total_cost):
+        if round_trip:
+            st.warning(
+                f"No round-trip found from **{graph.nodes[source_id].name}** "
+                f"via **{graph.nodes[midpoint_id].name}** back home. "
+                "Check that return edges exist in the graph."
+            )
+        else:
+            st.warning(
+                f"No reachable path from **{graph.nodes[source_id].name}** "
+                f"to **{graph.nodes[dest_id].name}**."
+            )
     else:
         st.subheader("Route Details")
         output_edges = _collect_path_edges(graph, path)
-        output_cost = result.dist[dest_id]
         output_time = sum(edge.time_cost for edge in output_edges)
-        output_rewards = output_time - output_cost
+        output_rewards = output_time - total_cost
 
         col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Total Cost", f"{output_cost:+.1f}")
+        col1.metric("Total Cost", f"{total_cost:+.1f}")
         col2.metric("Walking Time", f"{output_time:.0f} min")
         col3.metric("Rewards Earned", f"{output_rewards:+.1f}")
         col4.metric("Stops", str(len(path)))
+
+        if round_trip and path[0] == path[-1]:
+            st.success(f"Round trip confirmed — starts and ends at **{graph.nodes[path[0]].name}**.")
 
         st.markdown(
             "**Optimal Path:** "
@@ -589,6 +618,8 @@ if "status_message" not in st.session_state:
 
 source_id: int | None = None
 dest_id: int | None = None
+midpoint_id: int | None = None
+round_trip: bool = False
 sample_files = _discover_sample_files()
 
 with st.sidebar:
@@ -605,7 +636,7 @@ with st.sidebar:
     st.subheader("Graph Data")
     data_source = st.radio(
         "Data source",
-        ["Sample data", "Upload JSON"],
+        ["Sample data", "Upload JSON", "Real-time (OSM)"],
         label_visibility="collapsed",
     )
 
@@ -629,7 +660,7 @@ with st.sidebar:
                     source_path=str(selected_path),
                 )
                 st.rerun()
-    else:
+    elif data_source == "Upload JSON":
         uploaded_file = st.file_uploader("Upload a JSON file", type=["json"])
         if st.button("Load uploaded JSON", use_container_width=True):
             if uploaded_file is None:
@@ -646,6 +677,32 @@ with st.sidebar:
                     st.rerun()
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
                     st.error(f"Invalid JSON: {exc}")
+    else:
+        address = st.text_input(
+            "Address",
+            placeholder="e.g. Boston Common, Boston, MA",
+            key="osm_address",
+        )
+        radius = st.slider(
+            "Search radius (m)", min_value=200, max_value=2000,
+            value=800, step=100, key="osm_radius",
+        )
+        if st.button("Fetch from OpenStreetMap", use_container_width=True):
+            if not address.strip():
+                st.error("Enter an address before fetching.")
+            else:
+                with st.spinner("Fetching real-time data from OpenStreetMap…"):
+                    try:
+                        lat, lon = geocode_address(address.strip())
+                        osm_graph = load_graph_from_osm(lat, lon, radius=radius)
+                        _load_graph_into_session(
+                            osm_graph,
+                            source_label=f"OSM: {address.strip()}",
+                            source_path=None,
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Failed to fetch OSM data: {exc}")
 
     if st.session_state.graph is not None:
         loaded_graph = st.session_state.graph
@@ -671,17 +728,32 @@ with st.sidebar:
             ),
             key="route_source_id",
         )
-        default_dest_index = len(route_node_ids) - 1 if route_node_ids else 0
-        dest_id = st.selectbox(
-            "Destination",
-            route_node_ids,
-            format_func=lambda node_id: (
-                f"{route_graph.nodes[node_id].name} "
-                f"({route_graph.nodes[node_id].node_type})"
-            ),
-            index=default_dest_index,
-            key="route_dest_id",
-        )
+
+        round_trip = st.checkbox("Round Trip", key="round_trip_mode")
+
+        if round_trip:
+            midpoint_options = [nid for nid in route_node_ids if nid != source_id]
+            midpoint_id = st.selectbox(
+                "Midpoint (must-visit)",
+                midpoint_options,
+                format_func=lambda node_id: (
+                    f"{route_graph.nodes[node_id].name} "
+                    f"({route_graph.nodes[node_id].node_type})"
+                ),
+                key="route_midpoint_id",
+            )
+        else:
+            default_dest_index = len(route_node_ids) - 1 if route_node_ids else 0
+            dest_id = st.selectbox(
+                "Destination",
+                route_node_ids,
+                format_func=lambda node_id: (
+                    f"{route_graph.nodes[node_id].name} "
+                    f"({route_graph.nodes[node_id].node_type})"
+                ),
+                index=default_dest_index,
+                key="route_dest_id",
+            )
 
     st.markdown("---")
     st.subheader("Legend")
@@ -725,4 +797,4 @@ current_graph = st.session_state.graph
 if mode == "Edit Data":
     _render_edit_page(current_graph)
 else:
-    _render_route_page(current_graph, source_id, dest_id)
+    _render_route_page(current_graph, source_id, dest_id, round_trip=round_trip, midpoint_id=midpoint_id)

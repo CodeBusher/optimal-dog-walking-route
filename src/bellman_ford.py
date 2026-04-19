@@ -51,45 +51,30 @@ def bellman_ford(graph: Graph, source: int) -> BellmanFordResult:
 
 
 def find_best_round_trip(
-    graph: Graph, source: int
+    graph: Graph, source: int, midpoint: int
 ) -> tuple[list[int], float]:
-    """Find the cheapest loop starting and ending at *source*.
+    """Find the cheapest loop source → midpoint → source.
 
-    Runs Bellman-Ford twice — once on the forward graph, once on the
-    reversed graph — then picks the intermediate node *v* (v ≠ source)
-    that minimises dist_forward[v] + dist_reverse[v].
+    Runs Bellman-Ford twice on the original graph:
+      1. From source to find the best path to midpoint.
+      2. From midpoint to find the best path back to source.
 
-    Returns (path, total_cost).  path is empty if no loop exists.
+    Returns (path, total_cost). path is empty if either leg is unreachable.
+    Uses the distances from the |V|-1 relaxation passes even when a negative
+    cycle is detected.
     """
     forward = bellman_ford(graph, source)
-    if forward.has_negative_cycle:
-        raise ValueError("Negative cycle detected — round trip undefined.")
-
-    reversed_graph = graph.build_reversed_graph()
-    reverse = bellman_ford(reversed_graph, source)
-    if reverse.has_negative_cycle:
-        raise ValueError("Negative cycle detected — round trip undefined.")
-
-    best_cost = math.inf
-    best_v: int | None = None
-    for v in graph.nodes:
-        if v == source:
-            continue
-        if math.isinf(forward.dist[v]) or math.isinf(reverse.dist[v]):
-            continue
-        cost = forward.dist[v] + reverse.dist[v]
-        if cost < best_cost:
-            best_cost = cost
-            best_v = v
-
-    if best_v is None:
+    forward_path = reconstruct_path(forward, source, midpoint)
+    if not forward_path:
         return [], math.inf
 
-    forward_path = reconstruct_path(forward, source, best_v)
-    reverse_path = reconstruct_path(reverse, source, best_v)
-    reverse_path.reverse()  # [best_v, ..., source] in original graph
+    backward = bellman_ford(graph, midpoint)
+    backward_path = reconstruct_path(backward, midpoint, source)
+    if not backward_path:
+        return [], math.inf
 
-    return forward_path + reverse_path[1:], best_cost
+    total_cost = forward.dist[midpoint] + backward.dist[source]
+    return forward_path + backward_path[1:], total_cost
 
 
 def route_with_waypoints(
@@ -105,7 +90,7 @@ def route_with_waypoints(
     together removing the duplicate boundary node between legs.
 
     Returns (full_path, total_cost).  path is empty if any leg is
-    unreachable.
+    unreachable.  Uses BF distances even when a negative cycle is detected.
     """
     final_stop = source if dest is None else dest
     stops = [source] + waypoints + [final_stop]
@@ -118,8 +103,6 @@ def route_with_waypoints(
         leg_dest = stops[i + 1]
 
         result = bellman_ford(graph, leg_source)
-        if result.has_negative_cycle:
-            raise ValueError("Negative cycle detected.")
 
         if math.isinf(result.dist.get(leg_dest, math.inf)):
             return [], math.inf
@@ -139,20 +122,20 @@ def reconstruct_path(
 ) -> list[int]:
     """Trace the predecessor map to build an ordered path ``[source, ..., dest]``.
 
-    Returns an empty list if *dest* is unreachable.
-    Raises :class:`ValueError` if a negative cycle was detected.
+    Returns an empty list if *dest* is unreachable or if following predecessors
+    leads into a cycle (which can happen when a negative cycle corrupted the
+    predecessor map).
     """
-    if result.has_negative_cycle:
-        raise ValueError(
-            "Negative cycle detected — shortest paths are undefined."
-        )
-
     if math.isinf(result.dist.get(dest, math.inf)):
         return []
 
     path: list[int] = []
+    visited: set[int] = set()
     current: int | None = dest
     while current is not None:
+        if current in visited:
+            return []
+        visited.add(current)
         path.append(current)
         if current == source:
             break
